@@ -304,9 +304,3 @@ The source code is released under the [MIT License](LICENSE).
 The portable release bundles third-party software under their own licenses, see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). In particular, the bundled FFmpeg binary is a GPL
 build and Qt / PySide6 are used under the LGPL v3.
-
-## Acknowledgements
-
-Inspired by the workflow of professional film restoration suites. Built with
-[Python](https://www.python.org), [Qt for Python](https://www.qt.io/qt-for-python),
-[OpenCV](https://opencv.org), [NumPy](https://numpy.org) and [FFmpeg](https://ffmpeg.org).
