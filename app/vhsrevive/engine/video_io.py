@@ -10,8 +10,30 @@ from collections import OrderedDict
 import cv2
 import numpy as np
 
-VIDEO_EXTENSIONS = (".avi", ".mp4", ".mkv", ".mov", ".mpg", ".mpeg", ".m2v", ".vob", ".ts",
-                    ".m2ts", ".dv", ".wmv", ".flv", ".webm", ".3gp", ".mts", ".m4v", ".asf")
+# Containers OpenCV seeks reliably in; everything else is decoded through FFmpeg directly.
+OPENCV_EXTENSIONS = {".avi", ".mp4", ".mov", ".mkv", ".m4v", ".webm", ".wmv", ".asf", ".3gp", ".3g2",
+                     ".mxf", ".nut", ".y4m", ".dv", ".flv", ".f4v", ".divx", ".xvid", ".qt"}
+
+VIDEO_FORMAT_GROUPS = {
+    "Common video": [".avi", ".mp4", ".m4v", ".mkv", ".mov", ".qt", ".wmv", ".asf", ".flv", ".f4v", ".webm",
+                     ".ogv", ".ogg", ".ogm", ".3gp", ".3g2", ".divx", ".xvid", ".rm", ".rmvb", ".nut", ".mxf",
+                     ".gxf", ".y4m", ".ivf", ".nsv", ".amv", ".mjpg", ".mjpeg", ".h264", ".264", ".h265",
+                     ".265", ".hevc", ".avc", ".m1v", ".m2v", ".m4e", ".mpv", ".vc1", ".yuv", ".dirac", ".drc",
+                     ".swf", ".gif", ".apng"],
+    "DVD / camcorder / broadcast": [".vob", ".mpg", ".mpeg", ".mpe", ".m2p", ".ps", ".ts", ".m2t", ".m2ts",
+                                    ".mts", ".tp", ".trp", ".tod", ".mod", ".dv", ".dif", ".hdv", ".vro",
+                                    ".evo", ".dat", ".pva", ".wtv", ".dvr-ms", ".rec", ".r3d", ".cine", ".mve"],
+    "Retro game / multimedia": [".san", ".snm", ".nut", ".anim", ".bik", ".bk2", ".smk", ".roq", ".vqa",
+                                ".cpk", ".film", ".str", ".xa", ".xmv", ".thp", ".fli", ".flc", ".flx",
+                                ".dxa", ".cin", ".mm", ".vmd", ".seq", ".avs", ".anm", ".rpl", ".4xm",
+                                ".vid", ".gdv", ".wve", ".vp6", ".uv", ".uv2", ".dct", ".mad", ".mpc",
+                                ".vb", ".son", ".hnm", ".bfi", ".c93", ".iff", ".jv", ".lvf", ".mtv", ".mvi",
+                                ".rl2", ".tmv", ".txd", ".yop", ".cdxl", ".xl", ".pmp", ".ipu", ".pdv",
+                                ".kux", ".viv", ".brp", ".cvg", ".pss", ".sfd", ".usm", ".imx", ".svs",
+                                ".mjpg", ".smjpeg", ".cdg", ".nuv", ".wc3", ".alp", ".bnk", ".sdns",
+                                ".mjp", ".ivr", ".vqf"],
+}
+VIDEO_EXTENSIONS = tuple(sorted({e for g in VIDEO_FORMAT_GROUPS.values() for e in g}))
 
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -115,8 +137,10 @@ def timecode(frame, fps):
     return "%02d:%02d:%02d:%02d" % (h, m, s, f)
 
 
-class VideoSource:
-    """Random-access frame reader with a small LRU cache."""
+class _CVSource:
+    """OpenCV random-access reader with a small LRU cache."""
+    backend = "OpenCV"
+    dar = None
 
     def __init__(self, path, cache_size=48):
         self.path = path
@@ -196,6 +220,362 @@ class VideoSource:
                 pass
 
 
+def _parse_ffmpeg_info(txt):
+    info = {}
+    m = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", txt)
+    if m:
+        info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    m = re.search(r"Stream #[^\n]*?Video:([^\n]*)", txt)
+    if m:
+        line = m.group(1)
+        mm = re.search(r"[ ,](\d{2,5})x(\d{2,5})", line)
+        if mm:
+            info["width"], info["height"] = int(mm.group(1)), int(mm.group(2))
+        for pat in (r"([\d.]+)\s*fps", r"([\d.]+)\s*tbr"):
+            mm = re.search(pat, line)
+            if mm:
+                try:
+                    v = float(mm.group(1))
+                    if 1 <= v <= 240:
+                        info["fps"] = v
+                        break
+                except ValueError:
+                    pass
+        mm = re.search(r"DAR (\d+):(\d+)", line)
+        if mm and int(mm.group(2)):
+            info["dar"] = int(mm.group(1)) / int(mm.group(2))
+    return info
+
+
+class _FFSource:
+    """Frame reader that decodes through an FFmpeg process.
+
+    Works with every format FFmpeg can demux (VOB/MPEG-PS, transport streams, LucasArts SAN,
+    Bink, Smacker, RoQ, VQA, FLIC, PlayStation STR ...). Sequential reads stream from a running
+    process; random access restarts the decoder with an accurate seek.
+    """
+    backend = "FFmpeg"
+
+    def __init__(self, path, cache_size=48):
+        self.path = path
+        self.ff = ffmpeg_exe()
+        if not self.ff:
+            raise IOError("FFmpeg is required to read this format.")
+        r = run_quiet([self.ff, "-hide_banner", "-nostdin", "-i", path], timeout=60)
+        txt = r.stderr.decode("utf-8", "replace")
+        info = _parse_ffmpeg_info(txt)
+        if "width" not in info:
+            raise IOError("No video stream found in: %s" % os.path.basename(path))
+        self.width, self.height = info["width"], info["height"]
+        self.fps = info.get("fps", 25.0)
+        self.dar = info.get("dar")
+        self._lock = threading.RLock()
+        self._cache = OrderedDict()
+        self._cache_size = cache_size
+        self._proc = None
+        self._next = -1
+        self._last_good = None
+        dur = info.get("duration")
+        ext = os.path.splitext(path)[1].lower()
+        small = os.path.getsize(path) < 400 * 1024 * 1024
+        if not dur or (small and ext not in (".vob", ".mpg", ".mpeg", ".ts", ".m2ts", ".mts")):
+            n = self._count_frames()
+            self.frame_count = n if n > 0 else max(1, int(round((dur or 1) * self.fps)))
+        else:
+            self.frame_count = max(1, int(dur * self.fps + 0.5))
+        first = self.get(0)
+        if first is None:
+            raise IOError("Cannot decode video: %s" % path)
+        self.height, self.width = first.shape[:2]
+
+    def _decode_args(self):
+        return ["-map", "0:v:0", "-an", "-sn", "-dn", "-r", fps_fraction(self.fps),
+                "-s", "%dx%d" % (self.width, self.height), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+
+    def _count_frames(self):
+        try:
+            r = run_quiet([self.ff, "-hide_banner", "-nostdin", "-i", self.path, "-map", "0:v:0",
+                           "-r", fps_fraction(self.fps), "-f", "null", "-"], timeout=600)
+            found = re.findall(r"frame=\s*(\d+)", r.stderr.decode("utf-8", "replace"))
+            return int(found[-1]) if found else 0
+        except Exception:
+            return 0
+
+    def _start(self, i):
+        self._stop()
+        cmd = [self.ff, "-hide_banner", "-nostdin", "-loglevel", "error"]
+        if i > 0:
+            cmd += ["-ss", "%.6f" % (i / self.fps)]
+        cmd += ["-i", self.path] + self._decode_args()
+        fs = self.width * self.height * 3
+        self._proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, bufsize=fs * 2, creationflags=NO_WINDOW)
+        self._next = i
+
+    def _stop(self):
+        if self._proc is not None:
+            try:
+                self._proc.kill()
+                self._proc.stdout.close()
+                self._proc.wait(timeout=2)
+            except Exception:
+                pass
+        self._proc = None
+        self._next = -1
+
+    def _read_one(self):
+        fs = self.width * self.height * 3
+        buf = bytearray()
+        while len(buf) < fs:
+            chunk = self._proc.stdout.read(fs - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) < fs:
+            return None
+        return np.frombuffer(bytes(buf), np.uint8).reshape(self.height, self.width, 3).copy()
+
+    def get(self, i):
+        i = max(0, min(int(i), self.frame_count - 1))
+        with self._lock:
+            if i in self._cache:
+                self._cache.move_to_end(i)
+                return self._cache[i]
+            jump = max(30, int(self.fps * 3))
+            if self._proc is None or not (self._next <= i <= self._next + jump):
+                self._start(i)
+            frame = None
+            while self._next <= i:
+                frame = self._read_one()
+                if frame is None:
+                    break
+                idx = self._next
+                self._next += 1
+                self._cache[idx] = frame
+                if len(self._cache) > self._cache_size:
+                    self._cache.popitem(last=False)
+            if frame is None:
+                # end of stream reached earlier than the estimated length
+                if self._next > 0 and self._next < self.frame_count:
+                    self.frame_count = max(1, self._next)
+                self._stop()
+                return self._last_good
+            self._last_good = frame
+            return frame
+
+    def close(self):
+        with self._lock:
+            self._stop()
+
+
+class _AVSource:
+    """Frame-exact reader built on PyAV (FFmpeg libraries).
+
+    On open, the packets of the video stream are scanned once to build a timestamp index, which
+    gives an exact frame count and frame-accurate random access in formats where OpenCV seeking is
+    unreliable: DVD VOB / MPEG program streams, transport streams, and retro game video
+    (LucasArts SAN, Smacker, RoQ, VQA, FLIC, Sega FILM, PlayStation STR, Interplay MVE ...).
+    """
+    backend = "FFmpeg (frame-indexed)"
+
+    def __init__(self, path, cache_size=48):
+        import av
+        self._av = av
+        self.path = path
+        self._lock = threading.RLock()
+        self._cache = OrderedDict()
+        self._cache_size = cache_size
+        self._last_good = None
+        self._open()
+        st = self.stream
+        self.width = st.codec_context.width
+        self.height = st.codec_context.height
+        sar = st.sample_aspect_ratio
+        self.dar = float(sar * self.width / self.height) if sar and self.height else None
+        # ---- timestamp index
+        pts, keys = [], []
+        for pkt in self.container.demux(st):
+            if pkt.size == 0:
+                continue
+            t = pkt.pts if pkt.pts is not None else pkt.dts
+            pts.append(t)
+            if pkt.is_keyframe and t is not None:
+                keys.append(t)
+        self.indexed = len(pts) > 0 and all(t is not None for t in pts)
+        if self.indexed:
+            self.pts = sorted(set(pts))
+            self.pts_index = {t: k for k, t in enumerate(self.pts)}
+            self.keys = sorted(set(keys)) or [self.pts[0]]
+            self.frame_count = len(self.pts)
+        else:
+            self.pts, self.pts_index, self.keys = [], {}, []
+            self.frame_count = max(1, len(pts))
+        # ---- frame rate
+        fps = None
+        for r in (st.average_rate, st.guessed_rate, st.base_rate):
+            try:
+                if r and 1 <= float(r) <= 240:
+                    fps = float(r)
+                    break
+            except Exception:
+                pass
+        if self.indexed and len(self.pts) > 2 and st.time_base:
+            d = np.diff(np.array(self.pts[:500], dtype=np.float64)) * float(st.time_base)
+            d = d[d > 0]
+            if len(d) and fps is None:
+                fps = 1.0 / float(np.median(d))
+        self.fps = fps if fps and 1 <= fps <= 240 else 25.0
+        self._iter = None
+        self._next = None
+        self._reset_decoder(0)
+        first = self.get(0)
+        if first is None:
+            raise IOError("Cannot decode video: %s" % path)
+        self.height, self.width = first.shape[:2]
+
+    def _open(self):
+        self.container = self._av.open(self.path, mode="r")
+        self.stream = self.container.streams.video[0]
+        self.stream.thread_type = "AUTO"
+
+    def _reset_decoder(self, target, back=1):
+        """Position the decoder before frame `target`.
+
+        Seeks `back` keyframes before the target (open-GOP safe). Timestamp seeking in program
+        streams can land late, so get() retries further back and finally restarts from the start.
+        """
+        k = 0
+        if self.indexed:
+            tpts = self.pts[target]
+            k = int(np.searchsorted(self.keys, tpts, side="right")) - 1
+            k = max(0, k - back)
+        if k > 0:
+            kp = self.keys[k]
+            try:
+                self.container.seek(int(kp), stream=self.stream, backward=True, any_frame=False)
+                self._min_idx = self.pts_index.get(kp, 0)
+            except Exception:
+                k = 0
+        if k <= 0:
+            try:
+                self.container.close()
+            except Exception:
+                pass
+            self._open()
+            self._min_idx = 0
+        self._iter = self.container.decode(self.stream)
+        self._seq = -1          # running counter for streams without timestamps
+        self._next = None
+        self._first = None
+        self._from_start = k <= 0
+
+    def _to_bgr(self, frame):
+        if frame.width != self.width or frame.height != self.height or frame.format.name != "bgr24":
+            frame = frame.reformat(width=self.width, height=self.height, format="bgr24")
+        return np.ascontiguousarray(frame.to_ndarray())
+
+    def get(self, i):
+        i = max(0, min(int(i), self.frame_count - 1))
+        with self._lock:
+            hit = self._cache.get(i)
+            if hit is not None:
+                self._cache.move_to_end(i)
+                return hit
+            jump = max(30, int(self.fps * 3))
+            back = 1
+            if self._next is None or not (self._next <= i <= self._next + jump):
+                if not (self._next is None and self._iter is not None and i == 0):
+                    self._reset_decoder(i, back)
+            best = None
+            while True:
+                try:
+                    frame = next(self._iter)
+                except StopIteration:
+                    if self._next is not None and self._next < self.frame_count and not self.indexed:
+                        self.frame_count = max(1, self._next)
+                    self._next = None
+                    self._iter = None
+                    break
+                except Exception:
+                    continue           # corrupt packet: skip it
+                if self.indexed and frame.pts is not None and frame.pts in self.pts_index:
+                    idx = self.pts_index[frame.pts]
+                else:
+                    self._seq += 1
+                    idx = self._seq if not self.indexed else (self._next or self._min_idx)
+                if self.indexed:
+                    self._seq = idx
+                if self._first is None:
+                    self._first = idx
+                    if idx > i and not self._from_start:
+                        back *= 3                 # seek landed after the target: go further back
+                        self._reset_decoder(i, back)
+                        continue
+                if idx < self._min_idx:
+                    continue
+                img = self._to_bgr(frame)
+                self._cache[idx] = img
+                if len(self._cache) > self._cache_size:
+                    self._cache.popitem(last=False)
+                self._next = idx + 1
+                if idx <= i:
+                    best = img
+                if idx >= i:
+                    break
+            out = self._cache.get(i)
+            if out is None:
+                out = best if best is not None else self._last_good
+            if out is not None:
+                self._last_good = out
+            return out
+
+    def close(self):
+        with self._lock:
+            try:
+                self.container.close()
+            except Exception:
+                pass
+
+
+def _has_pyav():
+    try:
+        import av  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def VideoSource(path, cache_size=48):
+    """Open a video with the most reliable backend for its format."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in OPENCV_EXTENSIONS:
+        try:
+            src = _CVSource(path, cache_size)
+            if src.frame_count > 2:
+                mid = src.frame_count // 2
+                if src.get(mid) is None or src.get(0) is None:
+                    raise IOError("seek test failed")
+            return src
+        except Exception:
+            pass
+    errors = []
+    if _has_pyav():
+        try:
+            return _AVSource(path, cache_size)
+        except Exception as e:
+            errors.append(str(e))
+    if ffmpeg_exe():
+        try:
+            return _FFSource(path, cache_size)
+        except Exception as e:
+            errors.append(str(e))
+    try:
+        return _CVSource(path, cache_size)
+    except Exception as e:
+        errors.append(str(e))
+    raise IOError(errors[0] if errors else "Unsupported file")
+
+
 class FFmpegWriter:
     """Pipe raw BGR frames into an ffmpeg encoder process."""
 
@@ -214,7 +594,16 @@ class FFmpegWriter:
         h, w = frame.shape[:2]
         if (w, h) != self.size:
             frame = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA)
-        self.proc.stdin.write(np.ascontiguousarray(frame).tobytes())
+        try:
+            self.proc.stdin.write(np.ascontiguousarray(frame).tobytes())
+        except (BrokenPipeError, OSError):
+            err = ""
+            try:
+                err = self.proc.stderr.read().decode("utf-8", "replace").strip()
+            except Exception:
+                pass
+            lines = [l for l in err.splitlines() if l.strip()]
+            raise RuntimeError("FFmpeg encoder stopped: " + (lines[0] if lines else "unknown error"))
 
     def close(self):
         try:

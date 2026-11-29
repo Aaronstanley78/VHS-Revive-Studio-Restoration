@@ -1,66 +1,70 @@
-# VHS Revive Studio 1.0.0
+# VHS Revive Studio 1.2.0
 
-First public release of VHS Revive Studio, a portable desktop application for restoring digitized
-analog video tapes (VHS, S-VHS, Video8) recorded in SECAM, PAL or NTSC.
+This release adds QTGMC-style motion-compensated deinterlacing and professional lossless and
+intermediate export formats: Apple ProRes up to 4444 XQ, HuffYUV and MagicYUV with all their variants.
 
-![VHS Revive Studio](https://raw.githubusercontent.com/<your-account>/vhs-revive-studio/main/docs/images/screenshot_split.png)
+![Deinterlacing comparison](https://raw.githubusercontent.com/<your-account>/vhs-revive-studio/main/docs/images/deinterlace_comparison.png)
 
-## Highlights
+## New in 1.2
 
-- **14 restoration filters** in a reorderable chain: line jitter / TBC, head-switching noise, dropout
-  removal, deinterlacing, SECAM chroma restoration, PAL / NTSC chroma cleanup, image stabilizer,
-  brightness flicker, temporal and spatial denoise, colour restoration, levels, detail enhance,
-  crop and resize.
-- **Dedicated SECAM processing**: removal of colour "fire" and sparkles, Db/Dr line-alternation
-  smoothing, colour bleed reduction and chroma delay correction.
-- **Live comparison viewer** with Restored, Original, Split (draggable wipe), Side by Side and
-  Difference modes, zoom and pan.
-- **Timeline** with thumbnails, In / Out range, frame stepping and playback.
-- **Presets** for SECAM, PAL and NTSC tapes, plus user presets.
-- **Parallel rendering** to H.264, H.265, ProRes 422 HQ or lossless FFV1, with a render queue.
-- **Audio clean-up** on export: tape hiss reduction, 50 / 60 Hz hum removal, loudness normalization.
-- **Projects** (`.vhsr`) with per-clip settings, snapshots to PNG, drag and drop import.
+### QTGMC-style deinterlacing
+
+- New **"QTGMC-style (motion compensated)"** method in the Deinterlace filter.
+- Every field is bobbed with edge-directed interpolation, the neighbouring fields are
+  motion-compensated with dense optical flow and blended with per-pixel confidence weights, then a
+  halo-limited sharpening step restores detail.
+- The **11 QTGMC presets**: Placebo, Very Slow, Slower, Slow, Medium, Fast, Faster, Very Fast,
+  Super Fast, Ultra Fast and Draft.
+- **Sharpness** control and **source match** option (keeps the original lines of the displayed field).
+- New preset **"SECAM VHS - Best quality (QTGMC)"**; "SECAM VHS - Heavy damage" now uses it as well.
+
+This is an independent implementation built into VHS Revive Studio, inspired by QTGMC. It does not
+require AviSynth, VapourSynth or any plugin.
+
+### New export formats
+
+| Format | Codec variants |
+|---|---|
+| Apple ProRes MOV | 422 Proxy, 422 LT, 422, 422 HQ, 4444, **4444 XQ** |
+| HuffYUV AVI | HuffYUV YUV 4:2:2 (classic), HuffYUV RGB 24-bit, HuffYUV RGBA 32-bit, FFVHuff YUV 4:2:0, FFVHuff YUV 4:2:2, FFVHuff YUV 4:4:4, FFVHuff RGB |
+| MagicYUV AVI | YUV 4:2:2 (M8Y2), YUV 4:2:0 (M8Y0), YUV 4:4:4 (M8Y4), YUVA 4:4:4:4 (M8YA), RGB (M8RG), RGBA (M8RA), Grayscale (M8G0) |
+
+- A **Codec** drop-down lists the variants of the selected format, and a **Prediction** drop-down
+  (median, gradient, plane or left, depending on the codec) is shown for HuffYUV and MagicYUV.
+- AVI exports use PCM audio and are compatible with the classic HuffYUV and MagicYUV codecs.
+- Every format works with the export resolutions added in 1.1 (up to 3840x2160).
+
+### Improvements
+
+- AVI exports are rendered in AVI segments and joined without timestamp conversion.
+- Encoder errors now show the FFmpeg message.
+- The render queue shows the codec variant of each job.
 
 ## Download
 
 | File | Description |
 |---|---|
-| `VHS_Revive_Studio_1.0_Portable_x64.rar` | Portable build for Windows 10 / 11 64-bit (Python, Qt, OpenCV and FFmpeg included) |
+| `VHS_Revive_Studio_1.2_Portable_x64.rar` | Portable build for Windows 10 / 11 64-bit (Python, Qt, OpenCV and FFmpeg included) |
 | Source code (zip / tar.gz) | Generated automatically by GitHub |
 
-## Installation
+## Upgrading from 1.1
 
-1. Download `VHS_Revive_Studio_1.0_Portable_x64.rar`.
-2. Extract the archive anywhere (no installation, no administrator rights needed).
-3. Start `VHS Revive Studio.exe`.
+Extract the new archive and start `VHS Revive Studio.exe`. To keep your custom presets, copy the
+`user\presets` folder from the previous version into the new one. Projects (`.vhsr`) open unchanged.
 
-If the application does not start, run `Launch (debug console).bat` to display the error message,
-and open an issue with its output.
+## Notes
 
-## Requirements
-
-- Windows 10 or 11, 64-bit
-- 4 CPU cores minimum, 8 or more recommended for faster rendering
-- 4 GB RAM minimum, 8 GB recommended
-
-## Known limitations
-
-- Processing runs on the CPU only; GPU acceleration is not available yet.
-- The first preview of a frame with many temporal filters enabled can take a few seconds; following
-  frames are faster thanks to the per-stage cache.
-- Deinterlacing outputs the original frame rate (25p / 29.97p); double-rate output is planned.
-- Line Jitter / TBC reduces jagged lines but cannot fully replace a hardware TBC on badly damaged tapes.
-- Windows SmartScreen may warn about the unsigned launcher on first start; choose "More info" then
-  "Run anyway".
+- QTGMC-style deinterlacing is the slowest method (about 3 to 5 times slower than motion-adaptive);
+  use the Fast or Faster presets for previews and Slower or Placebo for the final render.
+- Lossless formats produce large files: about 25 to 60 GB per hour for standard-definition HuffYUV or
+  MagicYUV, and much more at HD and UHD resolutions.
+- Output is single-rate (25p / 29.97p); double-rate deinterlacing is planned.
 
 ## Checksums
 
 ```
-SHA-256  VHS_Revive_Studio_1.0_Portable_x64.rar
-6bd0e66becd44b39d319c5ec650badc44a02d75543d5608df344a15775428e7f
+SHA-256  VHS_Revive_Studio_1.2_Portable_x64.rar
+32f5666ebd74e898497a091e17b11116f2dfc17b01f2384776129a23fb3e3b1d
 ```
 
-## Third-party software
-
-The portable build bundles CPython 3.12, Qt 6 / PySide6 (LGPL v3), OpenCV (Apache 2.0),
-NumPy (BSD) and a GPL build of FFmpeg. See `THIRD_PARTY_NOTICES.md` for details.
+Full history: [CHANGELOG.md](CHANGELOG.md)

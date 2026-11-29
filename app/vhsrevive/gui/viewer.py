@@ -221,7 +221,7 @@ class Viewer(QWidget):
         p.setFont(f2)
         p.setPen(QColor(theme.DIM))
         p.drawText(QRectF(cx - 210, cy + 42, 420, 40), Qt.AlignCenter | Qt.TextWordWrap,
-                   "AVI · MP4 · MKV · MOV · MPG · VOB · DV · TS  —  SECAM, PAL and NTSC captures")
+                   "AVI · MP4 · MKV · MOV · VOB · MPG · TS · DV · SAN · BIK · SMK · FLI and 100+ formats")
 
     def _draw_busy(self, p):
         r = QRectF(self.width() - 118, self.height() - 34, 106, 22)

@@ -58,6 +58,8 @@ class ParamRow(QWidget):
         else:
             lay.addLayout(top)
             self.editor = QComboBox()
+            self.editor.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            self.editor.setMinimumContentsLength(12)
             self.editor.addItems(param.choices)
             lay.addWidget(self.editor)
             self.editor.currentTextChanged.connect(lambda v: self._emit(v))

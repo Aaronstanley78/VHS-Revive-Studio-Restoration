@@ -11,6 +11,7 @@ included unmodified as separate programs or dynamically loaded libraries.
 | PySide6 / Shiboken6 | 6.12.0 | LGPL v3 | https://www.qt.io/qt-for-python |
 | OpenCV (opencv-python-headless) | 5.1.0 | Apache License 2.0 | https://opencv.org |
 | NumPy | 2.5.5 | BSD 3-Clause | https://numpy.org |
+| PyAV (with bundled FFmpeg shared libraries) | 19.0.2 | BSD 3-Clause (PyAV), LGPL (FFmpeg libraries) | https://pyav.basswood.io |
 | FFmpeg (static build from imageio-ffmpeg) | 7.x | GPL v3 (includes x264 and x265) | https://ffmpeg.org |
 | Microsoft Visual C++ Runtime | 14.x | Microsoft redistributable license | https://learn.microsoft.com/cpp |
 

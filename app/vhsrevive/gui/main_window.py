@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, Q
                                QSplitter, QListWidget, QListWidgetItem, QTabWidget, QScrollArea, QComboBox,
                                QFileDialog, QMessageBox, QFormLayout, QSpinBox, QCheckBox, QLineEdit, QSlider,
                                QProgressBar, QPlainTextEdit, QButtonGroup, QInputDialog, QStatusBar, QAbstractItemView,
-                               QGridLayout, QSizePolicy, QMenu)
+                               QGridLayout, QSizePolicy, QMenu, QApplication)
 
 from .. import APP_NAME, APP_VERSION, APP_TAGLINE
 from . import theme
@@ -21,8 +21,8 @@ from .workers import PreviewWorker, ThumbWorker, RenderQueue
 from ..engine.filters import chain_from_dicts, chain_to_dicts, CATEGORY_COLORS, FILTERS_BY_ID
 from ..engine.presets import builtin_presets, load_user_presets, save_user_preset, DEFAULT_PRESET
 from ..engine.video_io import (VideoSource, probe_media, guess_standard, timecode, VIDEO_EXTENSIONS,
-                               ffmpeg_exe)
-from ..engine.export import CODECS, SPEEDS, auto_workers
+                               VIDEO_FORMAT_GROUPS, ffmpeg_exe)
+from ..engine.export import CODECS, SPEEDS, auto_workers, RESOLUTIONS, SOURCE_ASPECTS, FIT_MODES
 
 
 def panel(title=None):
@@ -63,6 +63,7 @@ class Clip:
         self.name = os.path.basename(path)
         src = VideoSource(path, cache_size=2)
         self.width, self.height, self.fps, self.frames = src.width, src.height, src.fps, src.frame_count
+        self.backend = src.backend
         src.close()
         info = probe_media(path)
         self.codec = info.get("codec") or "?"
@@ -240,7 +241,7 @@ class MainWindow(QMainWindow):
         self.info = {}
         for r, (k, lbl) in enumerate([("res", "Resolution"), ("fps", "Frame rate"), ("dur", "Duration"),
                                       ("frames", "Frames"), ("std", "Standard"), ("codec", "Codec"),
-                                      ("scan", "Scan"), ("audio", "Audio")]):
+                                      ("scan", "Scan"), ("audio", "Audio"), ("decoder", "Decoder")]):
             a = QLabel(lbl)
             a.setObjectName("Dim")
             b = QLabel("—")
@@ -363,6 +364,8 @@ class MainWindow(QMainWindow):
         lay.addWidget(section("PRESET"))
         prow = QHBoxLayout()
         self.preset_combo = QComboBox()
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.preset_combo.setMinimumContentsLength(14)
         self.preset_combo.setToolTip("Load a restoration preset for the current clip")
         self.preset_combo.activated.connect(self._apply_preset_from_combo)
         prow.addWidget(self.preset_combo, 1)
@@ -458,6 +461,37 @@ class MainWindow(QMainWindow):
         self.codec_combo.addItems(list(CODECS.keys()))
         self.codec_combo.currentTextChanged.connect(self._codec_changed)
         f.addRow("Format", self.codec_combo)
+        self.variant_combo = QComboBox()
+        self.variant_combo.setToolTip("Codec variant / profile of the selected format")
+        self.variant_lbl = QLabel("Codec")
+        f.addRow(self.variant_lbl, self.variant_combo)
+        self.pred_combo = QComboBox()
+        self.pred_combo.setToolTip("Prediction method of the lossless codec: median gives the smallest files")
+        self.pred_lbl = QLabel("Prediction")
+        f.addRow(self.pred_lbl, self.pred_combo)
+        self.res_combo = QComboBox()
+        self.res_combo.addItems(list(RESOLUTIONS.keys()))
+        self.res_combo.setToolTip("Resolution of the exported video. The restored picture is scaled with "
+                                  "Lanczos resampling.")
+        self.res_combo.currentTextChanged.connect(self._res_changed)
+        f.addRow("Resolution", self.res_combo)
+        self.aspect_combo = QComboBox()
+        self.aspect_combo.addItems(list(SOURCE_ASPECTS.keys()))
+        self.aspect_combo.setToolTip("Shape of the picture on the tape. Almost all VHS recordings are 4:3.")
+        self.aspect_combo.currentTextChanged.connect(self._res_changed)
+        f.addRow("Picture aspect", self.aspect_combo)
+        self.fit_combo = QComboBox()
+        self.fit_combo.addItems(FIT_MODES)
+        self.fit_combo.setToolTip("Fit: keeps the whole picture and adds black bars (pillarbox).\n"
+                                  "Crop to fill: fills the frame and cuts the top and bottom.\n"
+                                  "Stretch: fills the frame and distorts the picture.")
+        self.fit_combo.currentTextChanged.connect(self._res_changed)
+        f.addRow("Scaling", self.fit_combo)
+        self.res_info = QLabel("")
+        self.res_info.setObjectName("Dim")
+        self.res_info.setWordWrap(True)
+        self.res_info.setStyleSheet("font-size: 8pt;")
+        f.addRow("", self.res_info)
         qrow = QHBoxLayout()
         self.crf = QSlider(Qt.Horizontal)
         self.crf.setRange(10, 30)
@@ -482,6 +516,8 @@ class MainWindow(QMainWindow):
         f.addRow("Parallel renders", self.workers)
         lay.addLayout(f)
         self._crf_label(self.crf.value())
+        self._res_changed()
+        self._codec_changed(self.codec_combo.currentText())
 
         lay.addWidget(section("AUDIO"))
         fa = QFormLayout()
@@ -503,6 +539,10 @@ class MainWindow(QMainWindow):
         fa.addRow("Normalize loudness", self.normalize)
         lay.addLayout(fa)
 
+        for cb in inner.findChildren(QComboBox):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(12)
+            cb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         lay.addSpacing(8)
         self.btn_render = QPushButton("  Render Now")
         self.btn_render.setObjectName("Primary")
@@ -625,9 +665,11 @@ class MainWindow(QMainWindow):
 
     # ================================================================== clips
     def import_dialog(self):
-        exts = " ".join("*" + e for e in VIDEO_EXTENSIONS)
-        files, _ = QFileDialog.getOpenFileNames(self, "Import VHS captures", "",
-                                                "Video files (%s);;All files (*.*)" % exts)
+        filters = ["All video formats (%s)" % " ".join("*" + e for e in VIDEO_EXTENSIONS)]
+        for name, exts in VIDEO_FORMAT_GROUPS.items():
+            filters.append("%s (%s)" % (name, " ".join("*" + e for e in exts)))
+        filters.append("All files (*.*)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Import videos", "", ";;".join(filters))
         if files:
             self.add_files(files)
 
@@ -635,11 +677,15 @@ class MainWindow(QMainWindow):
         name = self.preset_combo.currentText()
         chain = self.presets.get(name) or self.presets[DEFAULT_PRESET]
         added = 0
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        failed = []
         for f in files:
+            self._status("Opening %s ..." % os.path.basename(f))
+            QApplication.processEvents()
             try:
                 c = Clip(f, chain)
             except Exception as e:
-                QMessageBox.warning(self, APP_NAME, "Could not open:\n%s\n\n%s" % (f, e))
+                failed.append("%s\n    %s" % (os.path.basename(f), str(e).splitlines()[0] if str(e) else "unknown error"))
                 continue
             self.clips.append(c)
             it = QListWidgetItem(self._clip_label(c))
@@ -647,6 +693,9 @@ class MainWindow(QMainWindow):
             it.setToolTip(c.path)
             self.clip_list.addItem(it)
             added += 1
+        QApplication.restoreOverrideCursor()
+        if failed:
+            QMessageBox.warning(self, APP_NAME, "These files could not be opened as video:\n\n" + "\n".join(failed))
         if added:
             self.clip_list.setCurrentRow(self.clip_list.count() - 1)
             self._status("Imported %d clip(s)." % added)
@@ -722,6 +771,7 @@ class MainWindow(QMainWindow):
         self.info["codec"].setText(c.codec)
         self.info["scan"].setText({True: "Interlaced", False: "Progressive"}.get(c.interlaced, "Unknown (assume interlaced)"))
         self.info["audio"].setText(c.audio or "None")
+        self.info["decoder"].setText(c.backend)
         self.std_badge.setText(c.standard.split(" (")[0].upper())
         self.st_clip.setText("%s  ·  %dx%d" % (c.name, c.width, c.height))
 
@@ -934,9 +984,50 @@ class MainWindow(QMainWindow):
             self.out_dir.setText(d)
 
     def _codec_changed(self, c):
-        lossy = c.startswith("H.26")
+        spec = CODECS.get(c, {})
+        lossy = spec.get("lossy", False)
         self.crf.setEnabled(lossy)
         self.speed.setEnabled(lossy)
+        variants = list(spec.get("variants", {}).keys())
+        self.variant_combo.clear()
+        self.variant_combo.addItems(variants)
+        if variants:
+            self.variant_combo.setCurrentText(spec.get("default", variants[0]))
+        self.variant_combo.setVisible(bool(variants))
+        self.variant_lbl.setVisible(bool(variants))
+        preds = list(spec.get("predictions", {}).keys())
+        self.pred_combo.clear()
+        self.pred_combo.addItems(preds)
+        self.pred_combo.setVisible(bool(preds))
+        self.pred_lbl.setVisible(bool(preds))
+
+    def _res_changed(self, *_):
+        size = RESOLUTIONS.get(self.res_combo.currentText())
+        scaled = size is not None
+        self.aspect_combo.setEnabled(scaled)
+        self.fit_combo.setEnabled(scaled)
+        if not scaled:
+            self.res_info.setText("Exports at the size produced by the restoration chain "
+                                  "(see Crop & Resize).")
+            return
+        tw, th = size
+        tda = 4 / 3 if (tw, th) == (720, 576) else tw / th
+        sa = SOURCE_ASPECTS.get(self.aspect_combo.currentText())
+        mode = self.fit_combo.currentText()
+        if sa is None:
+            txt = "Picture scaled from its pixel size."
+        elif mode == "Stretch" or abs(sa - tda) < 0.01:
+            txt = "Picture fills the whole %dx%d frame." % (tw, th)
+        elif mode.startswith("Fit"):
+            if sa < tda:
+                txt = "Picture %dx%d centred with black side bars (pillarbox)." % (round(tw * sa / tda), th)
+            else:
+                txt = "Picture %dx%d centred with black bars top and bottom (letterbox)." % (tw, round(th * tda / sa))
+        else:
+            txt = "Picture enlarged to fill the frame; %d%% of the height is cropped." % round(100 * (1 - min(sa, tda) / max(sa, tda)))
+        if tw * th >= 3840 * 2160:
+            txt += " 4K renders are much slower and produce large files."
+        self.res_info.setText(txt)
 
     def _crf_label(self, v):
         q = "Archival" if v <= 13 else "Very high" if v <= 16 else "High" if v <= 19 else "Good" if v <= 23 else "Small file"
@@ -957,10 +1048,14 @@ class MainWindow(QMainWindow):
             "source": clip.path, "output": out, "chain": chain_to_dicts(clip.chain),
             "start": 0 if whole else clip.inp, "end": clip.frames - 1 if whole else clip.outp,
             "fps": clip.fps, "codec": codec, "crf": self.crf.value(), "speed": self.speed.currentText(),
+            "variant": self.variant_combo.currentText() or None,
+            "prediction": self.pred_combo.currentText() or None,
             "audio": self.keep_audio.isChecked(), "hiss": self.hiss.isChecked(),
             "hiss_amount": self.hiss_amt.value(),
             "hum": None if self.hum.currentText() == "Off" else self.hum.currentText(),
             "normalize": self.normalize.isChecked(), "workers": self.workers.value() or None,
+            "resolution": self.res_combo.currentText(), "src_aspect": self.aspect_combo.currentText(),
+            "fit_mode": self.fit_combo.currentText(),
         }
 
     def queue_current(self, start_tab=False):
@@ -1012,7 +1107,9 @@ class MainWindow(QMainWindow):
             st = j["status"]
             if st == "Rendering":
                 st += " %d%%" % int(j["progress"] * 100)
-            it.setText("%s\n%s  ·  %s" % (name, st, j["job"]["codec"].split(" (")[0]))
+            res = (j["job"].get("resolution") or "Source").split(" (")[0]
+            fmt = j["job"].get("variant") or j["job"]["codec"].split(" (")[0]
+            it.setText("%s\n%s  ·  %s  ·  %s" % (name, st, fmt, res))
             it.setIcon(dot_icon(colors.get(j["status"], theme.DIM)))
             it.setData(Qt.UserRole, j["id"])
         busy = self.queue.running()
@@ -1126,8 +1223,8 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, e):
         files = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
-        vids = [f for f in files if f.lower().endswith(VIDEO_EXTENSIONS)]
         projs = [f for f in files if f.lower().endswith(".vhsr")]
+        vids = [f for f in files if os.path.isfile(f) and not f.lower().endswith(".vhsr")]
         if vids:
             self.add_files(vids)
         elif projs:

@@ -6,7 +6,7 @@ import traceback
 import cv2
 from PySide6.QtCore import QObject, Signal
 
-from ..engine.video_io import VideoSource, open_capture
+from ..engine.video_io import VideoSource
 from ..engine.pipeline import Pipeline
 from ..engine.export import ExportRunner
 from .viewer import to_qimage
@@ -97,24 +97,26 @@ class ThumbWorker(QObject):
         threading.Thread(target=self._run, args=(path, frame_count, n), daemon=True).start()
 
     def _run(self, path, frame_count, n):
+        src = None
         try:
-            cap = open_capture(path)
-            n = max(1, min(n, frame_count))
+            src = VideoSource(path, cache_size=2)
+            n = max(1, min(n, src.frame_count))
             for k in range(n):
                 if self._token != path:
                     break
-                idx = int(k * (frame_count - 1) / max(1, n - 1))
-                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-                ok, fr = cap.read()
-                if not ok:
+                idx = int(k * (src.frame_count - 1) / max(1, n - 1))
+                fr = src.get(idx)
+                if fr is None:
                     continue
                 h, w = fr.shape[:2]
                 th = 72
                 fr = cv2.resize(fr, (max(1, int(w * th / h)), th), interpolation=cv2.INTER_AREA)
                 self.thumb.emit(path, idx, to_qimage(fr))
-            cap.release()
         except Exception:
             pass
+        finally:
+            if src is not None:
+                src.close()
 
 
 class RenderQueue(QObject):

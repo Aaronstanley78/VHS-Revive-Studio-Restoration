@@ -337,20 +337,50 @@ class Deinterlace(Filter):
     fid = "deinterlace"
     name = "Deinterlace"
     category = "Geometry"
-    description = ("Converts interlaced tape captures to progressive frames. Motion-adaptive "
-                   "mode keeps full vertical detail in static areas and interpolates only "
-                   "where the two fields differ.")
+    description = ("Converts interlaced tape captures to progressive frames. QTGMC-style mode "
+                   "bobs every field, motion-compensates the neighbouring fields with optical "
+                   "flow and blends them for smooth, shimmer-free edges (best quality, slower). "
+                   "Motion-adaptive mode keeps full detail in static areas and interpolates "
+                   "only where the two fields differ.")
+    QTGMC_PRESETS = {
+        # name: (temporal radius, DIS optical-flow preset or None, default sharpness factor)
+        "Placebo": (2, "MEDIUM", 1.0),
+        "Very Slow": (2, "MEDIUM", 1.0),
+        "Slower": (2, "FAST", 1.0),
+        "Slow": (2, "FAST", 1.0),
+        "Medium": (1, "FAST", 1.0),
+        "Fast": (1, "FAST", 0.9),
+        "Faster": (1, "ULTRAFAST", 0.9),
+        "Very Fast": (1, "ULTRAFAST", 0.8),
+        "Super Fast": (1, "ULTRAFAST", 0.7),
+        "Ultra Fast": (1, "ULTRAFAST", 0.6),
+        "Draft": (0, None, 0.0),
+    }
     params = [
         Param("mode", "Method", "choice", "Motion-adaptive",
-              choices=["Motion-adaptive", "Edge-adaptive (ELA)", "Blend fields",
-                       "Line double"]),
+              choices=["QTGMC-style (motion compensated)", "Motion-adaptive", "Edge-adaptive (ELA)",
+                       "Blend fields", "Line double"]),
         Param("field_order", "Field order", "choice", "Top field first",
               choices=["Top field first", "Bottom field first"]),
-        Param("sensitivity", "Motion sensitivity", "float", 0.5, 0.0, 1.0, 0.05),
+        Param("sensitivity", "Motion sensitivity", "float", 0.5, 0.0, 1.0, 0.05,
+              "Motion-adaptive mode only."),
+        Param("qtgmc_preset", "QTGMC preset", "choice", "Slower",
+              choices=["Placebo", "Very Slow", "Slower", "Slow", "Medium", "Fast", "Faster",
+                       "Very Fast", "Super Fast", "Ultra Fast", "Draft"],
+              tip="Speed / quality trade-off of the QTGMC-style mode (same names as QTGMC)."),
+        Param("qtgmc_sharpness", "QTGMC sharpness", "float", 1.0, 0.0, 2.0, 0.05,
+              "Restores detail softened by the temporal blending (halo-limited)."),
+        Param("qtgmc_match", "QTGMC source match", "bool", False,
+              tip="Keeps the original lines of the displayed field untouched (lossless field)."),
     ]
 
     def radius(self):
-        return 1 if self["mode"] == "Motion-adaptive" else 0
+        m = self["mode"]
+        if m == "Motion-adaptive":
+            return 1
+        if m.startswith("QTGMC"):
+            return 1 if self.QTGMC_PRESETS[self["qtgmc_preset"]][0] > 0 else 0
+        return 0
 
     @staticmethod
     def _ela(img, keep):
@@ -379,10 +409,74 @@ class Deinterlace(Filter):
         out[rows] = best_val[rows]
         return out
 
+    # ------------------------------------------------------------------ QTGMC-style
+    def _flow(self, preset):
+        cache = getattr(self, "_dis", None)
+        if cache is None or cache[0] != preset:
+            p = {"ULTRAFAST": cv2.DISOPTICAL_FLOW_PRESET_ULTRAFAST, "FAST": cv2.DISOPTICAL_FLOW_PRESET_FAST,
+                 "MEDIUM": cv2.DISOPTICAL_FLOW_PRESET_MEDIUM}[preset]
+            self._dis = (preset, cv2.DISOpticalFlow_create(p))
+        return self._dis[1]
+
+    def _qtgmc(self, ctx, keep):
+        """QTGMC-style deinterlacing.
+
+        1. Bob every field to full height with edge-directed interpolation.
+        2. Motion-compensate the neighbouring fields (dense optical flow) onto the current one.
+        3. Blend them with per-pixel confidence weights: removes bob shimmer and noise, recovers
+           vertical detail from the other field.
+        4. Re-sharpen, limited to the local range of the bobbed field (no halos).
+        5. Optionally put the original lines of the displayed field back (source match).
+        """
+        tr, flow_preset, sh_def = self.QTGMC_PRESETS[self["qtgmc_preset"]]
+
+        def bob(field):
+            return lambda fr: np.clip(self._ela(fr, field), 0, 255).astype(np.float32)
+
+        B = ctx.memo("qbob%d" % keep, 0, bob(keep))
+        if tr == 0:
+            out = B
+        else:
+            other = 1 - keep
+            neigh = [(0, other, 1.0), (-1, other, 1.0)]
+            if tr >= 2:
+                neigh += [(-1, keep, 0.6), (1, keep, 0.6)]
+            dis = self._flow(flow_preset)
+            gB = cv2.cvtColor(np.clip(B, 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY)
+            h, w = gB.shape
+            X = np.tile(np.arange(w, dtype=np.float32), (h, 1))
+            Y = np.repeat(np.arange(h, dtype=np.float32)[:, None], w, axis=1)
+            acc = B.copy()
+            wsum = np.ones((h, w), np.float32)
+            for off, field, base_w in neigh:
+                N = ctx.memo("qbob%d" % field, off, bob(field))
+                gN = cv2.cvtColor(np.clip(N, 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY)
+                flow = dis.calc(gB, gN, None)
+                Wp = cv2.remap(N, X + flow[..., 0], Y + flow[..., 1], cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_REPLICATE)
+                err = cv2.GaussianBlur(np.abs(Wp - B).mean(2), (5, 5), 0)
+                wgt = base_w * np.exp(-(err / 10.0) ** 2)
+                acc += Wp * wgt[..., None]
+                wsum += wgt
+            out = acc / wsum[..., None]
+        sharp = float(self["qtgmc_sharpness"]) * sh_def
+        if sharp > 0:
+            detail = out - cv2.GaussianBlur(out, (0, 0), 1.0)
+            out = out + detail * sharp
+            k = np.ones((3, 3), np.uint8)
+            lo = cv2.erode(B, k) - 3.0
+            hi = cv2.dilate(B, k) + 3.0
+            out = np.clip(out, lo, hi)
+        if self["qtgmc_match"]:
+            out[keep::2] = ctx.cur[keep::2]
+        return np.clip(out + 0.5, 0, 255).astype(np.uint8)
+
     def process(self, ctx):
         img = ctx.cur
         mode = self["mode"]
         keep = 0 if self["field_order"] == "Top field first" else 1
+        if mode.startswith("QTGMC"):
+            return self._qtgmc(ctx, keep)
         if mode == "Blend fields":
             k = np.array([[0.25], [0.5], [0.25]], np.float32)
             return cv2.filter2D(img, -1, k, borderType=cv2.BORDER_REPLICATE)

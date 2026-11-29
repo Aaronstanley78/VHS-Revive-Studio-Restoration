@@ -54,7 +54,7 @@ video tools.
 | Line Jitter / TBC | Geometry | Software time-base correction: realigns jagged, wobbling scan lines (per field, iterative, optional left-edge lock) |
 | Head-Switching Noise | Geometry | Masks, mirror-repairs or crops the torn band at the bottom of the frame |
 | Dropout Removal | Defects | Temporal + spatial detection of oxide-loss streaks, repaired from neighbouring frames or inpainted in moving areas |
-| Deinterlace | Geometry | Motion-adaptive, edge-adaptive (ELA), field blend or line doubling |
+| Deinterlace | Geometry | QTGMC-style motion-compensated deinterlacing (11 speed presets, Placebo to Draft), motion-adaptive, edge-adaptive (ELA), field blend or line doubling |
 | SECAM Chroma Restoration | Color | Fire and sparkle removal, Db/Dr line-alternation smoothing, luma-guided bleed reduction, chroma delay |
 | Chroma Cleanup (PAL / NTSC) | Color | Luma-guided chroma denoise, chroma shift, temporal rainbow / dot-crawl suppression |
 | Image Stabilizer | Geometry | Removes vertical bounce and horizontal weave by smoothing the global motion path |
@@ -69,13 +69,37 @@ video tools.
 Every filter can be enabled, bypassed, reordered and reset. Temporal filters see the output of the
 filters placed before them, and every stage is cached so stepping through frames stays responsive.
 
+### QTGMC-style deinterlacing
+
+The QTGMC-style mode follows the approach of the well-known QTGMC script: every field is bobbed to full
+height with edge-directed interpolation, the neighbouring fields are motion-compensated onto the current
+one with dense optical flow, and the results are blended with per-pixel confidence weights. A
+halo-limited sharpening step restores detail, and an optional source-match mode keeps the original lines
+of the displayed field untouched. It is an independent implementation built into the application, not
+the AviSynth / VapourSynth script, so no external plugins are needed.
+
+<p align="center">
+  <img src="docs/images/deinterlace_comparison.png" alt="Deinterlacing comparison" width="100%">
+  <br><sub>Moving object on an interlaced test clip: QTGMC-style output is free of combing and stair-stepping.</sub>
+</p>
+
+| QTGMC preset | Temporal radius | Motion search | Speed |
+|---|---|---|---|
+| Placebo, Very Slow | 2 | Optical flow, high quality | Slowest |
+| Slower, Slow | 2 | Optical flow, fast | Slow |
+| Medium, Fast | 1 | Optical flow, fast | Medium |
+| Faster to Ultra Fast | 1 | Optical flow, ultra fast | Fast |
+| Draft | 0 | None (edge-directed bob only) | Fastest |
+
 ### Presets
 
 - SECAM VHS - Standard
 - SECAM VHS - Heavy damage
+- SECAM VHS - Best quality (QTGMC)
 - PAL VHS - Standard
 - NTSC VHS - Standard
 - Light clean (good tape)
+- Retro game video (FMV)
 - Archive master (no deinterlace)
 - Bypass (no processing)
 
@@ -103,14 +127,33 @@ Custom presets can be saved from the current chain and are stored next to the pr
 
 ### Export
 
-| Format | Use |
+| Format | Codec variants | Use |
+|---|---|---|
+| H.264 MP4 | - | Recommended for viewing and sharing |
+| H.265 / HEVC MP4 | - | Smaller files at the same quality |
+| Apple ProRes MOV | 422 Proxy, 422 LT, 422, 422 HQ, 4444, **4444 XQ** | Editing in NLE software; 4444 XQ for the highest quality master |
+| HuffYUV AVI | HuffYUV YUV 4:2:2 (classic), HuffYUV RGB 24-bit, HuffYUV RGBA 32-bit, FFVHuff YUV 4:2:0, FFVHuff YUV 4:2:2, FFVHuff YUV 4:4:4, FFVHuff RGB | Lossless, compatible with the classic HuffYUV VfW codec |
+| MagicYUV AVI | YUV 4:2:2 (M8Y2), YUV 4:2:0 (M8Y0), YUV 4:4:4 (M8Y4), YUVA 4:4:4:4 (M8YA), RGB (M8RG), RGBA (M8RA), Grayscale (M8G0) | Fast lossless intermediate, compatible with the MagicYUV codec |
+| FFV1 MKV | - | Mathematically lossless archive master |
+
+HuffYUV and MagicYUV offer a choice of prediction method (median for the smallest files, left for the
+fastest encoding). AVI exports carry uncompressed PCM audio.
+
+| Resolution | Use |
 |---|---|
-| H.264 MP4 | Recommended for viewing and sharing |
-| H.265 / HEVC MP4 | Smaller files at the same quality |
-| ProRes 422 HQ MOV | Editing in NLE software |
-| FFV1 MKV | Mathematically lossless archive master |
+| Source (chain output) | Keeps the size produced by the restoration chain |
+| 720x576 | SD / DVD PAL, flagged as 4:3 |
+| 1280x720 | HD 720p |
+| 1920x1080 | Full HD 1080p |
+| 3840x2160 | 4K UHD |
+
+When a resolution is selected, the picture aspect (4:3, 16:9 anamorphic or square pixels) and the
+scaling mode can be chosen: **Fit** keeps the whole picture with black bars (pillarbox), **Crop to fill**
+fills the frame by trimming the top and bottom, **Stretch** fills the frame without preserving the shape.
+Scaling uses Lanczos resampling and the correct display aspect ratio is written to the file.
 
 - Parallel rendering: the selected range is split into segments rendered by several processes, then joined without re-encoding
+- Export resolution selector (Source, 720x576, 1280x720, 1920x1080, 3840x2160) with Fit / Crop / Stretch scaling
 - Quality (CRF) and encoder speed controls, In / Out range or whole clip
 - Audio: keep track, tape hiss reduction, 50 / 60 Hz mains hum removal, loudness normalization (EBU R128)
 - Render queue with progress, speed, remaining time, cancel and log
@@ -119,7 +162,7 @@ Custom presets can be saved from the current chain and are stored next to the pr
 
 Get the portable build from the [Releases](../../releases/latest) page:
 
-1. Download `VHS_Revive_Studio_1.0_Portable_x64.rar`
+1. Download `VHS_Revive_Studio_1.2_Portable_x64.rar`
 2. Extract it anywhere (internal drive, external drive, USB stick)
 3. Run `VHS Revive Studio.exe`
 
@@ -144,7 +187,8 @@ per second per process; the parallel renderer multiplies this by the number of w
 2. Choose a preset in the **Restore** tab, for example *SECAM VHS - Standard*.
 3. Inspect the result in the viewer; drag the orange handle to wipe between original and restored.
 4. Adjust filters in the restoration chain. Double-click a parameter to reset it.
-5. Mark a range with **I** and **O** (optional), open the **Export** tab and click **Render Now**.
+5. Mark a range with **I** and **O** (optional), open the **Export** tab, choose the format and
+   resolution, then click **Render Now**.
 
 ### Keyboard shortcuts
 
@@ -158,9 +202,21 @@ per second per process; the parallel renderer multiplies this by the number of w
 
 ## Supported input
 
-AVI, MP4, MKV, MOV, MPG / MPEG, VOB, TS / M2TS / MTS, DV, WMV, FLV, WebM, 3GP, M4V, ASF, including
-lossless capture codecs (HuffYUV, FFV1, Lagarith via FFmpeg), DV and MPEG-2. SECAM, PAL and NTSC
-captures in 576i, 480i and other resolutions.
+VHS Revive Studio opens any video FFmpeg can read. Files are decoded with the most reliable backend for
+their format: OpenCV for common containers, and a frame-indexed FFmpeg decoder (PyAV) for everything
+else. The frame-indexed decoder scans the file once on import, which gives an exact frame count and
+frame-accurate seeking even in DVD VOB files and transport streams.
+
+| Group | Examples |
+|---|---|
+| Common video | AVI, MP4, M4V, MKV, MOV, WMV, ASF, FLV, WebM, OGV / OGM, 3GP, RM / RMVB, MXF, NUT, Y4M, IVF, raw H.264 / HEVC / MPEG-2, GIF |
+| DVD, camcorder, broadcast | VOB, MPG / MPEG, M2P, M2V, TS, M2TS, MTS, TOD, MOD, DV, HDV, VRO, EVO, DAT (VCD), WTV, DVR-MS |
+| Retro game and multimedia | LucasArts SAN / SNM (SMUSH), Bink (BIK), Smacker (SMK), id RoQ, Westwood VQA, Sega FILM / CPK, PlayStation STR, Interplay MVE, Autodesk FLIC (FLI / FLC), DXA, id CIN, Sierra VMD, EA (WVE, VP6, UV, MAD), Xbox XMV, Nintendo THP, Cryo HNM, 4X Movie, Gremlin GDV, Tiertex SEQ, Deluxe Paint ANM, Escape RPL, Bethesda VID, and more |
+
+Codecs include MPEG-1/2/4, H.264, HEVC, VP8/9, AV1, DV, HuffYUV, FFV1, Lagarith, MJPEG, Cinepak, Indeo,
+Smacker, RoQ, VQA, SANM and many other legacy codecs. Files with an unknown extension can still be
+dropped onto the window: they are opened if FFmpeg recognises a video stream. The decoder used for a
+clip is shown in the Clip Information panel.
 
 ## Running from source
 

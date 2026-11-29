@@ -1,4 +1,4 @@
-VHS REVIVE STUDIO 1.0  -  Analog Tape Restoration Suite (Portable)
+VHS REVIVE STUDIO 1.2  -  Analog Tape Restoration Suite (Portable)
 ===================================================================
 
 Restores digitized VHS / S-VHS / Video8 captures - SECAM, PAL and NTSC.
@@ -16,7 +16,8 @@ QUICK START
 3. Compare the result in the viewer (Split / Side by Side / Difference).
    Drag the orange split handle to wipe between original and restored.
 4. Fine-tune any filter in the RESTORATION CHAIN (toggle, reorder, adjust).
-5. Mark a range with I / O (optional), open the EXPORT tab, click RENDER NOW.
+5. Mark a range with I / O (optional), open the EXPORT tab, choose the
+   format and resolution, click RENDER NOW.
 
 
 RESTORATION FILTERS
@@ -24,7 +25,8 @@ RESTORATION FILTERS
 Line Jitter / TBC .......... software time-base correction of wobbly lines
 Head-Switching Noise ....... masks / repairs the torn band at the bottom
 Dropout Removal ............ removes white/black tape-dropout streaks
-Deinterlace ................ motion-adaptive, edge-adaptive, blend, double
+Deinterlace ................ QTGMC-style motion compensated (Placebo..Draft),
+                             motion-adaptive, edge-adaptive, blend, double
 SECAM Chroma Restoration ... "fire" & sparkle removal, Db/Dr line-alternation
                              smoothing, colour bleed, chroma delay
 Chroma Cleanup (PAL/NTSC) .. chroma denoise, chroma shift, rainbow/dot-crawl
@@ -38,10 +40,24 @@ Detail Enhance ............. luma-only sharpening tuned for VHS softness
 Crop & Resize .............. border mask/crop, DVD, square-pixel, HD, 1080p
 
 
+SUPPORTED INPUT
+---------------
+Any video FFmpeg can read: AVI, MP4, MKV, MOV, WMV, VOB, MPG, TS/M2TS, DV,
+and retro game video such as LucasArts SAN/SNM, Bink, Smacker, RoQ, VQA,
+Sega FILM, PlayStation STR, FLIC and many more (100+ formats).
+DVD VOB files are indexed on import for exact frame-accurate seeking.
+
+
 EXPORT FORMATS
 --------------
-H.264 MP4 (recommended), H.265 MP4, ProRes 422 HQ MOV (editing),
-FFV1 MKV (lossless archive). Audio: keep, tape hiss reduction,
+H.264 MP4 (recommended), H.265 MP4,
+Apple ProRes MOV (422 Proxy, LT, 422, 422 HQ, 4444, 4444 XQ),
+HuffYUV AVI (HuffYUV / FFVHuff, YUV and RGB variants),
+MagicYUV AVI (YUV 4:2:2 / 4:2:0 / 4:4:4, YUVA, RGB, RGBA, Grayscale),
+FFV1 MKV (lossless archive).
+Resolutions: Source, 720x576, 1280x720, 1920x1080, 3840x2160
+(Fit with black bars / Crop to fill / Stretch, 4:3 or 16:9 picture).
+Audio: keep, tape hiss reduction,
 50/60 Hz hum removal, loudness normalization.
 
 

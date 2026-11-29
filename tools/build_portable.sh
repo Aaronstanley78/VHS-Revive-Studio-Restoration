@@ -3,7 +3,7 @@
 # Requirements: python3 + pip, curl, tar, unzip, mingw-w64 (x86_64-w64-mingw32-gcc / windres), rar (optional)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VER="1.0.0"
+VER="1.2.0"
 PYVER="3.12.8"
 PYTAG="20241206"
 OUT="$ROOT/dist"
@@ -30,7 +30,7 @@ pip download --only-binary=:all: --platform win_amd64 --python-version 3.12 --im
 SP="$R/Lib/site-packages"
 pip install --no-deps --no-compile --target "$SP" --platform win_amd64 --python-version 3.12 \
   --implementation cp --only-binary=:all: "$DL"/wheels/pyside6_essentials*.whl "$DL"/wheels/shiboken6*.whl \
-  "$DL"/wheels/numpy*.whl "$DL"/wheels/opencv*.whl
+  "$DL"/wheels/numpy*.whl "$DL"/wheels/opencv*.whl "$DL"/wheels/av-*.whl
 rm -rf "$SP/pip" "$SP"/pip-*.dist-info
 
 # 3. Trim Qt to Core / Gui / Widgets / Svg
