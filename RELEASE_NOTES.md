@@ -1,70 +1,80 @@
-# VHS Revive Studio 1.2.0
+# VHS Revive Studio 2.1.0
 
-This release adds QTGMC-style motion-compensated deinterlacing and professional lossless and
-intermediate export formats: Apple ProRes up to 4444 XQ, HuffYUV and MagicYUV with all their variants.
+2.1.0 completes the Advanced Analog Recovery Update (2.0.0) with the items that were partial or postponed:
 
-![Deinterlacing comparison](https://raw.githubusercontent.com/<your-account>/vhs-revive-studio/main/docs/images/deinterlace_comparison.png)
+- **Ten-category navigation** and an **Advanced Tools** tab (scenes, masks / keyframes overview, comparison,
+  undo history).
+- **In-app A / B audio playback**, switching between original and restored sound without interruption.
+- **Audio / video sync estimation** in the Tape Doctor, with a one-click correction.
+- **VRNE modules** Detail Recovery, Halo, Dropout, Tracking, Temporal and Super Resolution x2 / x4 (code,
+  training and validation tools; no trained model shipped).
+- **Optional NVIDIA CUDA pack** (downloaded on request) and **optional OpenCL** acceleration of Spatial Denoise.
+- **Faster heavy chains**: the render cache follows the chain (SECAM VHS - Extreme Damage 5.7x faster).
 
-## New in 1.2
-
-### QTGMC-style deinterlacing
-
-- New **"QTGMC-style (motion compensated)"** method in the Deinterlace filter.
-- Every field is bobbed with edge-directed interpolation, the neighbouring fields are
-  motion-compensated with dense optical flow and blended with per-pixel confidence weights, then a
-  halo-limited sharpening step restores detail.
-- The **11 QTGMC presets**: Placebo, Very Slow, Slower, Slow, Medium, Fast, Faster, Very Fast,
-  Super Fast, Ultra Fast and Draft.
-- **Sharpness** control and **source match** option (keeps the original lines of the displayed field).
-- New preset **"SECAM VHS - Best quality (QTGMC)"**; "SECAM VHS - Heavy damage" now uses it as well.
-
-This is an independent implementation built into VHS Revive Studio, inspired by QTGMC. It does not
-require AviSynth, VapourSynth or any plugin.
-
-### New export formats
-
-| Format | Codec variants |
+| Check (2.1.0) | Result |
 |---|---|
-| Apple ProRes MOV | 422 Proxy, 422 LT, 422, 422 HQ, 4444, **4444 XQ** |
-| HuffYUV AVI | HuffYUV YUV 4:2:2 (classic), HuffYUV RGB 24-bit, HuffYUV RGBA 32-bit, FFVHuff YUV 4:2:0, FFVHuff YUV 4:2:2, FFVHuff YUV 4:4:4, FFVHuff RGB |
-| MagicYUV AVI | YUV 4:2:2 (M8Y2), YUV 4:2:0 (M8Y0), YUV 4:4:4 (M8Y4), YUVA 4:4:4:4 (M8YA), RGB (M8RG), RGBA (M8RA), Grayscale (M8G0) |
+| A/V offset, test clip with sound 120 ms late | measured +118 ms; random sound: not estimated |
+| Extreme Damage preset, seconds per frame | 11.8 -> 2.1 |
+| CUDA pack on Linux | installs, CUDA provider loads, falls back to the processor without an NVIDIA card |
+| OpenCL non-local means (CPU OpenCL driver, no graphics card) | 0.75 s -> 0.50 s, identical result |
 
-- A **Codec** drop-down lists the variants of the selected format, and a **Prediction** drop-down
-  (median, gradient, plane or left, depending on the codec) is shown for HuffYUV and MagicYUV.
-- AVI exports use PCM audio and are compatible with the classic HuffYUV and MagicYUV codecs.
-- Every format works with the export resolutions added in 1.1 (up to 3840x2160).
+Not tested here (no graphics card, no sound card on the build machine): real CUDA and OpenCL speed on a
+graphics card, actual sound output of the in-app player (its mixing and A/B logic is tested).
 
-### Improvements
+---
 
-- AVI exports are rendered in AVI segments and joined without timestamp conversion.
-- Encoder errors now show the FFmpeg message.
-- The render queue shows the codec variant of each job.
+# VHS Revive Studio 2.0.0 - Advanced Analog Recovery Update
 
-## Download
+VHS Revive Studio 2.0 diagnoses a tape before restoring it, adds eleven filters for analog defects, a full
+audio restoration section, professional tools (scopes, masks, keyframes, undo, batch processing, reports)
+and the code of its own neural engine, VRNE.
 
-| File | Description |
+## Highlights
+
+- **VHS Tape Doctor**: 23 measured defects with severity and confidence, quality score, probable standard,
+  field order and a recommended restoration. Reports in HTML, PDF, TXT and JSON.
+- **Auto Restore**: Light, Balanced, Heavy and Archive Preservation, previewed before they are applied.
+- **Double-rate deinterlacing** (50p / 59.94p) with automatic field order.
+- **New filters**: tracking repair, luma and chroma ghost removal, chroma dropout repair, freeze frame repair,
+  halo removal, anti-ringing, deblocking, debanding, film grain preservation, black & white recovery.
+- **Scene detection** protects temporal filters at cuts.
+- **Audio section**: hiss, clicks, crackle, hum harmonics, EQ, loudness, limiter, sync, wow & flutter, Apollo AI,
+  waveform, spectrogram, meters and before / after extracts.
+- **Scopes, masks and keyframes**, split direction, A/B toggle, comparison snapshots.
+- **Undo / redo, auto-save and recovery, batch folders, restoration reports**.
+- **Export**: AV1, DNxHR, hardware encoders with automatic fallback, profiles, frame rate, size estimate.
+- **30 presets** with descriptions; import and export.
+
+## Measured results (synthetic test clips)
+
+| Check | Result |
 |---|---|
-| `VHS_Revive_Studio_1.2_Portable_x64.rar` | Portable build for Windows 10 / 11 64-bit (Python, Qt, OpenCV and FFmpeg included) |
-| Source code (zip / tar.gz) | Generated automatically by GitHub |
+| 1.2.3 presets after the engine changes | 39 / 39 reference frames identical |
+| Freeze frame rebuild (moving picture) | PSNR 17.1 dB -> 38.2 dB |
+| Debanding (8-bit gradient, 6-level steps) | PSNR 43.2 dB -> 46.1 dB |
+| Mains hum 50 Hz, notch filters | 38.6 dB -> 12.5 dB above the background |
+| Tape Doctor, clean vs damaged clip | score 83 vs 69 |
+| Scene detection, 3 joined clips | cuts found at frames 40 and 80 (exact) |
 
-## Upgrading from 1.1
+These are measurements on generated test clips, not on real tapes; results on real captures vary.
 
-Extract the new archive and start `VHS Revive Studio.exe`. To keep your custom presets, copy the
-`user\presets` folder from the previous version into the new one. Projects (`.vhsr`) open unchanged.
+## Known limitations
 
-## Notes
+- **No VRNE model is included.** The training tools are ready (tools/vrne); a model appears in the program
+  only after it has been trained on licensed footage and beats the classical filters on test data.
+- Hardware encoders (NVENC, Quick Sync, AMF, VideoToolbox) could not be tested on the build machine (no
+  graphics card). The program test-encodes before using one and falls back to the software encoder.
+- The graphics card use shown by the performance estimate is only measured on NVIDIA cards (nvidia-smi).
+- Wow & flutter correction needs steady tones (music) to measure the speed variation.
+- The macOS builds are not signed: right-click > Open the first time.
 
-- QTGMC-style deinterlacing is the slowest method (about 3 to 5 times slower than motion-adaptive);
-  use the Fast or Faster presets for previews and Slower or Placebo for the final render.
-- Lossless formats produce large files: about 25 to 60 GB per hour for standard-definition HuffYUV or
-  MagicYUV, and much more at HD and UHD resolutions.
-- Output is single-rate (25p / 29.97p); double-rate deinterlacing is planned.
+## Downloads
 
-## Checksums
+| Platform | Archive |
+|---|---|
+| Windows 10 / 11 x64 | VHS-Revive-Studio-2.1.0-Windows-x64.rar |
+| macOS Apple Silicon | VHS-Revive-Studio-2.1.0-macOS-AppleSilicon.rar |
+| macOS Intel | VHS-Revive-Studio-2.1.0-macOS-Intel.rar |
+| Linux x64 | VHS-Revive-Studio-2.1.0-Linux-x64.rar |
 
-```
-SHA-256  VHS_Revive_Studio_1.2_Portable_x64.rar
-32f5666ebd74e898497a091e17b11116f2dfc17b01f2384776129a23fb3e3b1d
-```
-
-Full history: [CHANGELOG.md](CHANGELOG.md)
+Projects and presets from 1.x open unchanged.

@@ -1,0 +1,8 @@
+#!/bin/sh
+# VHS Revive Studio - macOS app launcher (Contents/MacOS)
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+export VHSREVIVE_USER_DIR="$HOME/Library/Application Support/VHS Revive Studio"
+unset PYTHONHOME PYTHONPATH
+export PYTHONNOUSERSITE=1
+export PYTHONDONTWRITEBYTECODE=1
+exec "$RES/runtime/bin/python3" "$RES/app/main.py" "$@"
